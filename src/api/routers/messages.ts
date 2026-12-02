@@ -17,6 +17,7 @@ import {
   validCommentTimestamps,
   type CommentLimits,
 } from "../../lib/threads";
+import { removalReason, removeMessages } from "../../lib/prometheus";
 import type { Channel } from "../../db/queries";
 import { canAccessFeed, resolveContextFeedIdentity } from "../../lib/access";
 import type { ORPCContext } from "../context";
@@ -119,6 +120,10 @@ export const getThread = authOrApiKeyProcedure
       timeZone: z.string().default("America/New_York"),
       // A Slack user whose allowance to report.
       viewer: z.string().optional(),
+      // What happens to a reply over a limit: "hide" leaves it in Slack, and
+      // "remove" also deletes it from Slack through Prometheus, when this
+      // deployment and the API key are set up for it (src/lib/prometheus.ts).
+      overLimit: z.enum(["hide", "remove"]).default("hide"),
     }),
   )
   .handler(async ({ input, context }) => {
@@ -170,6 +175,23 @@ export const getThread = authOrApiKeyProcedure
         timeZone: input.timeZone,
       };
       const valid = validCommentTimestamps(records, limits);
+      const over = replies.filter((m) => !valid.has(m.slackTs)).map((m) => m.slackTs);
+      const removal = context.commentRemoval;
+      if (
+        input.overLimit === "remove" &&
+        over.length > 0 &&
+        removal &&
+        removal.channel === input.channel &&
+        context.apiKey &&
+        removal.keyIds.has(context.apiKey.id)
+      ) {
+        // Deleting from Slack does not hold up the response; the replies are
+        // hidden either way, and Slack's message_deleted event marks them
+        // deleted once Prometheus is done.
+        const work = removeMessages(removal, over, removalReason(limits));
+        if (context.defer) context.defer(work);
+        else await work;
+      }
       replies = replies.filter((m) => valid.has(m.slackTs));
       if (input.viewer) viewer = commentUsage(records, input.viewer, limits);
     }
