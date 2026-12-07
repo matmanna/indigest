@@ -12,6 +12,12 @@ interface Env {
   // may post a card ("self" is indigest's own bot). See src/lib/threads.ts.
   COMMENT_CHANNELS?: string;
   COMMENT_CARD_BOTS?: string;
+  // Removing comments over a limit from Slack through Prometheus, when a
+  // request from one of these API keys asks for it (overLimit=remove). The
+  // Prometheus key works only in PROMETHEUS_CHANNEL. See src/lib/prometheus.ts.
+  PROMETHEUS_CHANNEL?: string;
+  PROMETHEUS_API_URL?: string;
+  COMMENT_REMOVAL_KEY_IDS?: string;
 
   // Hyperdrive binding
   HYPERDRIVE_BINDING: { connectionString: string };
@@ -23,4 +29,5 @@ interface Env {
   API_PASSWORD: string;
   HACKCLUB_CLIENT_ID: string;
   HACKCLUB_CLIENT_SECRET: string;
+  PROMETHEUS_API_KEY?: string;
 }

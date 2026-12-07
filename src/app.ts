@@ -10,6 +10,7 @@ import { ZodSmartCoercionPlugin } from "@orpc/zod";
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
 import { router } from "./api/router";
 import type { ORPCContext } from "./api/context";
+import { parseCommentRemovalConfig } from "./lib/prometheus";
 import { ORPCError } from "@orpc/server";
 import { authenticateApiKey, createApiKeyContext } from "./lib/api-keys";
 import {
@@ -1729,6 +1730,14 @@ app.use("/api/*", async (c, next) => {
     request: {
       ip: c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || null,
       userAgent: c.req.header("user-agent") || null,
+    },
+    commentRemoval: parseCommentRemovalConfig(c.env),
+    defer: (work) => {
+      try {
+        c.executionCtx.waitUntil(work);
+      } catch {
+        // No execution context (a test, or Bun): it just runs.
+      }
     },
   };
 

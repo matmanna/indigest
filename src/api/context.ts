@@ -3,6 +3,7 @@ import { os } from "@orpc/server";
 import { WebClient } from "@slack/web-api";
 import type { DB } from "../db";
 import type { ApiKeyIdentity } from "../lib/api-keys";
+import type { CommentRemovalConfig } from "../lib/prometheus";
 import { actorFor, recordAudit, type AuditRecordContext } from "../lib/audit";
 import type { AuditInput } from "evlog";
 
@@ -24,6 +25,10 @@ export interface ORPCContext {
   slackToken: string;
   lockdownUsers: string[];
   request?: { ip: string | null; userAgent: string | null };
+  // Removing comments over a limit through Prometheus; unset turns it off.
+  commentRemoval?: CommentRemovalConfig;
+  // Work to finish after the response is sent (a Worker's waitUntil).
+  defer?: (work: Promise<unknown>) => void;
 }
 
 /** Audit an action taken by whoever this request is authenticated as. */
