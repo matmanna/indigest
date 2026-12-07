@@ -10,7 +10,7 @@ import {
   listReplyRecords,
 } from "../../db/queries";
 import {
-  articleKeyFromCardText,
+  articleKeysFromCardText,
   commentUsage,
   editedAtFromMetadata,
   normalizeArticleKey,
@@ -148,7 +148,8 @@ export const getThread = authOrApiKeyProcedure
       });
 
     const cards = candidates.filter(
-      (m) => articleKeyFromCardText(m.text, m.formattedText) === key,
+      // A card also links its image, and any of its links may be the article.
+      (m) => articleKeysFromCardText(m.text, m.formattedText).includes(key),
     );
     if (cards.length === 0) return { data: { card: null, replies: [] } };
 

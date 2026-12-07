@@ -3,6 +3,7 @@ import postgres from "postgres";
 import { getDb } from "../src/db";
 import * as q from "../src/db/queries";
 import {
+  articleKeysFromCardText,
   cardText,
   editedAtFromMetadata,
   isCardAuthor,
@@ -41,6 +42,16 @@ describe("comment channel config", () => {
       "https://x.dev/news/a/?ref=slack-bot",
     );
     expect(cardText({ text: "plain" })).toBe("plain");
+  });
+});
+
+describe("a card's article", () => {
+  test("any link in a card can be the article, not only the first", () => {
+    // The bot's card links its image before the article.
+    const text =
+      "Shops Are Crabs\nhttps://cdn.hackclub.com/019dbae9-5242/og-default.png\nhttps://news.hackclub.com/opinion/shops-are-crabs/?ref=slack-bot";
+    expect(articleKeysFromCardText(text)).toContain("/opinion/shops-are-crabs/");
+    expect(articleKeysFromCardText("no links", null)).toEqual([]);
   });
 });
 
