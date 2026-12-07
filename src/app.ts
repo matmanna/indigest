@@ -25,7 +25,12 @@ import { graphCache, invalidateGraphCache } from "./lib/graph-cache";
 import { auditActions, recordAudit } from "./lib/audit";
 import { handleMessageDeleted } from "./lib/deletions";
 import { handleReplyEdited, isReplyEdit } from "./lib/edits";
-import { cardText, isCardAuthor, parseCommentConfig } from "./lib/threads";
+import {
+  articleKeyFromCardText,
+  cardText,
+  isCardAuthor,
+  parseCommentConfig,
+} from "./lib/threads";
 import { parseTemplate, renderTemplate, safe } from "./lib/template";
 import { validateMetadataSchema } from "./lib/metadata-schema";
 import type {
@@ -95,10 +100,13 @@ async function admitCommentReply(
   if (ev.bot_id || (self.userId && ev.user === self.userId)) return false;
 
   const stored = await q.getMessageBySlackTs(db, ev.channel, ev.thread_ts);
-  if (stored) return isCardAuthor({ user: stored.userId }, cardBots, self);
+  // A card stored without its article link, as cards were before their links
+  // were taken from their blocks, is fetched again to be repaired.
+  if (stored && articleKeyFromCardText(stored.text, stored.formattedText)) {
+    return isCardAuthor({ user: stored.userId }, cardBots, self);
+  }
 
-  // The event names the parent's author, so the usual case needs no lookup;
-  // the card itself is fetched to store it.
+  // The card itself is fetched to store it.
   const history = await slack.conversations.history({
     channel: ev.channel,
     latest: ev.thread_ts,
