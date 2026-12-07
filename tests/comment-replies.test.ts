@@ -181,6 +181,36 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("comment replies", () => {
   const card = () =>
     seed(channelId, "100.000001", { userId: "UCARDBOT", text: "Title https://x.dev/news/a/" });
 
+  describe("cards", () => {
+    const post = (extra: Record<string, unknown> = {}) =>
+      signedEvent({
+        type: "message",
+        channel: channelId,
+        user: "UCARDBOT",
+        text: "Title\n> blurb",
+        ts: "100.000001",
+        blocks: [
+          { type: "card", title: { type: "mrkdwn", text: "<https://x.dev/opinion/a/?ref=slack-bot|Title>" } },
+        ],
+        ...extra,
+      });
+
+    test("a card by an allowed bot is stored when posted, with its article link, before any reply", async () => {
+      await reset();
+      expect((await post()).status).toBe(200);
+      const stored = await q.getMessageBySlackTs(db, channelId, "100.000001");
+      expect(stored?.text).toContain("https://x.dev/opinion/a/?ref=slack-bot");
+      const found = await q.findTopLevelMessagesContaining(db, channelId, "/opinion/a");
+      expect(found.map((m) => m.slackTs)).toEqual(["100.000001"]);
+    });
+
+    test("a top-level message by anyone else is not stored as a card", async () => {
+      await reset();
+      await post({ user: "UHUMAN" });
+      expect(await q.getMessageBySlackTs(db, channelId, "100.000001")).toBeNull();
+    });
+  });
+
   describe("replies under cards", () => {
     test("a reply under a card by an allowed bot is stored", async () => {
       await reset();

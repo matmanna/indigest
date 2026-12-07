@@ -25,7 +25,12 @@ import { graphCache, invalidateGraphCache } from "./lib/graph-cache";
 import { auditActions, recordAudit } from "./lib/audit";
 import { handleMessageDeleted } from "./lib/deletions";
 import { handleReplyEdited, isReplyEdit } from "./lib/edits";
-import { cardText, isCardAuthor, parseCommentConfig } from "./lib/threads";
+import {
+  articleKeyFromCardText,
+  cardText,
+  isCardAuthor,
+  parseCommentConfig,
+} from "./lib/threads";
 import { parseTemplate, renderTemplate, safe } from "./lib/template";
 import { validateMetadataSchema } from "./lib/metadata-schema";
 import type {
@@ -95,10 +100,13 @@ async function admitCommentReply(
   if (ev.bot_id || (self.userId && ev.user === self.userId)) return false;
 
   const stored = await q.getMessageBySlackTs(db, ev.channel, ev.thread_ts);
-  if (stored) return isCardAuthor({ user: stored.userId }, cardBots, self);
+  // A card stored without its article link, as cards were before their links
+  // were taken from their blocks, is fetched again to be repaired.
+  if (stored && articleKeyFromCardText(stored.text, stored.formattedText)) {
+    return isCardAuthor({ user: stored.userId }, cardBots, self);
+  }
 
-  // The event names the parent's author, so the usual case needs no lookup;
-  // the card itself is fetched to store it.
+  // The card itself is fetched to store it.
   const history = await slack.conversations.history({
     channel: ev.channel,
     latest: ev.thread_ts,
@@ -111,16 +119,42 @@ async function admitCommentReply(
     return false;
   }
 
+  await storeCommentCard(db, ev.channel, card);
+  return true;
+}
+
+/** Stores a card with the links from its blocks in its text. */
+async function storeCommentCard(db: any, channel: string, card: any) {
   await q.upsertMessage(db, {
-    slackTs: ev.thread_ts,
-    channelId: ev.channel,
+    slackTs: card.ts,
+    channelId: channel,
     userId: card.user || card.bot_id || "",
     userName: card.username || card.user || card.bot_id || "",
     text: resolveSlackMrkdwn(cardText({ text: extractMessageText(card), blocks: card.blocks })),
     formattedText: null,
-    timestamp: slackTsToTime(ev.thread_ts).toISOString(),
+    timestamp: slackTsToTime(card.ts).toISOString(),
     metadata: {},
   });
+}
+
+/**
+ * In a comment channel, stores an article card as it is posted, so comments
+ * can be read as open before the first reply arrives. Returns whether the
+ * message is a card.
+ */
+export async function admitCommentCard(
+  db: any,
+  slack: WebClient,
+  ev: any,
+  cardBots: string[],
+): Promise<boolean> {
+  const self = cardBots.includes("self")
+    ? await getSelfIdentity(slack)
+    : ({} as { userId?: string; botId?: string });
+  if (!isCardAuthor({ user: ev.user, bot_id: ev.bot_id }, cardBots, self)) {
+    return false;
+  }
+  await storeCommentCard(db, ev.channel, ev);
   return true;
 }
 
@@ -2399,6 +2433,18 @@ app.post("/events", async (c) => {
       if (ev.type === "message" && !ev.thread_ts) {
         const ch = await q.getChannel(db, ev.channel);
         if (!ch || !ch.enabled) return;
+
+        // An article card is stored when it is posted, not when the first
+        // comment arrives, so its comments are open from the start.
+        const commentConfig = parseCommentConfig(env);
+        const isCommentChannel = commentConfig.channels.has(ev.channel);
+        if (
+          isCommentChannel &&
+          (!ev.subtype || ev.subtype === "bot_message") &&
+          (await admitCommentCard(db, slack, ev, commentConfig.cardBots))
+        ) {
+          return;
+        }
 
         let selfUserId: string | undefined;
         let selfBotId: string | undefined;
