@@ -21,17 +21,25 @@ export function normalizeArticleKey(value: string): string | undefined {
   return `/${segments.map((s) => s.toLowerCase()).join("/")}/`;
 }
 
+/** Every article key among the links in a card's text, in order. */
+export function articleKeysFromCardText(
+  ...texts: Array<string | null | undefined>
+): string[] {
+  const keys: string[] = [];
+  for (const text of texts) {
+    for (const match of text?.matchAll(/https?:\/\/[^\s<>|)]+/g) ?? []) {
+      const key = normalizeArticleKey(match[0]);
+      if (key && !keys.includes(key)) keys.push(key);
+    }
+  }
+  return keys;
+}
+
 /** The article a card is about: the first link in its text with an article's shape. */
 export function articleKeyFromCardText(
   ...texts: Array<string | null | undefined>
 ): string | undefined {
-  for (const text of texts) {
-    for (const match of text?.matchAll(/https?:\/\/[^\s<>|)]+/g) ?? []) {
-      const key = normalizeArticleKey(match[0]);
-      if (key) return key;
-    }
-  }
-  return undefined;
+  return articleKeysFromCardText(...texts)[0];
 }
 
 export interface CommentLimits {
