@@ -1297,20 +1297,25 @@ export async function forwardToSubscribers(
   sourceChannel: StoreChannel,
   db: any,
   slack: WebClient,
-) {
+  // set to redraw one existing forward and leave every other channel alone
+  onlyForward?: { channelId: string; messageTs: string },
+): Promise<number> {
+  let delivered = 0;
   logMessageContentProbe("forward", msg);
   await syncChannelName(db, slack, sourceChannel);
-  const subs = await q.getSubscribersBySource(db, msg.channelId);
+  const subs = (await q.getSubscribersBySource(db, msg.channelId)).filter(
+    (sub) => !onlyForward || sub.subscriberChannelId === onlyForward.channelId,
+  );
   if (subs.length === 0) {
     console.log(
       `forwardToSubscribers: no subscribers for channel ${msg.channelId}`,
     );
-    return;
+    return delivered;
   }
-  const existingPubActions = await q.getBotActionsBySource(
-    db,
-    msg.channelId,
-    msg.slackTs,
+  const existingPubActions = (
+    await q.getBotActionsBySource(db, msg.channelId, msg.slackTs)
+  ).filter(
+    (action) => !onlyForward || action.botMessageTs === onlyForward.messageTs,
   );
   const hasExistingForward = existingPubActions.some(
     (action) => action.type === "pub",
@@ -1325,13 +1330,13 @@ export async function forwardToSubscribers(
     console.log(
       `forwardToSubscribers: metadata required for ${msg.slackTs}, skipping`,
     );
-    return;
+    return delivered;
   }
   if (!(await shouldForward(msg, db)) && !hasExistingForward) {
     console.log(
       `forwardToSubscribers: shouldForward returned false for ${msg.slackTs}`,
     );
-    return;
+    return delivered;
   }
 
   let permalink = "";
@@ -1368,6 +1373,7 @@ export async function forwardToSubscribers(
       existingPubActions,
       sub.subscriberChannelId,
     );
+    if (onlyForward && !existingForward) continue;
     const subCh = await q.getChannel(db, sub.subscriberChannelId);
     if (!subCh) {
       console.warn(
@@ -1419,8 +1425,12 @@ export async function forwardToSubscribers(
             const storedMsg = await q
               .getMessageBySlackTs(db, origChannel, origTs)
               .catch(() => null);
+            // a refresh of a cross-post must show the origin's current text
+            const useLive = onlyForward && origChannel !== msg.channelId;
             originalText =
-              storedMsg?.text && storedMsg.text.length >= liveText.length
+              !useLive &&
+              storedMsg?.text &&
+              storedMsg.text.length >= liveText.length
                 ? storedMsg.text
                 : liveText;
             const origAuthorId = origMsg.user || origMsg.bot_id;
@@ -1533,6 +1543,7 @@ export async function forwardToSubscribers(
             createdAt: "",
           });
         }
+        delivered++;
       };
 
       const messageText = originalText
@@ -1640,6 +1651,144 @@ export async function forwardToSubscribers(
       );
     }
   }
+  return delivered;
+}
+
+/**
+ * Re-read a stored message from Slack and store it again, keeping its
+ * metadata. Returns the message ready to forward, or why it was left alone.
+ */
+export async function refreshStoredMessage(
+  db: any,
+  slack: WebClient,
+  stored: q.Message,
+): Promise<{ message: StoreMessage } | { error: string }> {
+  const { channelId, slackTs } = stored;
+  const history = await slack.conversations.history({
+    channel: channelId,
+    latest: slackTs,
+    limit: 1,
+    inclusive: true,
+  });
+  const msg = history.messages?.[0] as any;
+  if (!msg || msg.ts !== slackTs) {
+    return { error: "Couldn't fetch that message from Slack." };
+  }
+
+  const rawText = extractMessageText(msg);
+  const text = resolveSlackMrkdwn(rawText);
+  // Never let a failed read wipe what the feed already has.
+  if (!text.trim() && stored.text.trim()) {
+    return {
+      error: "Slack returned no text for this message, so the stored version was kept.",
+    };
+  }
+
+  const userId = msg.user || msg.bot_id || "";
+  let userName = msg.user || msg.username || userId;
+  if (msg.user) {
+    try {
+      const u = await slack.users.info({ user: msg.user });
+      userName = (u.user as any)?.name || userName;
+    } catch { }
+  }
+  const authors = resolveStoredAuthors(msg, userId, userName);
+  const timestamp = resolveMessageTimestamp(msg, slackTs, stored.timestamp);
+  await q.upsertMessage(db, {
+    slackTs,
+    channelId,
+    threadTs: stored.threadTs,
+    userId: authors.userId,
+    userName: authors.userName,
+    text,
+    formattedText: extractMessageMrkdwn(msg),
+    timestamp,
+    metadata: stored.metadata,
+  });
+
+  const originalAuthor = extractOriginalAuthor(msg);
+  return {
+    message: {
+      slackTs,
+      channelId,
+      userId,
+      userName,
+      originalUserId: originalAuthor.userId,
+      originalUserName: originalAuthor.userName,
+      text,
+      rawText,
+      timestamp,
+      metadata: stored.metadata,
+    },
+  };
+}
+
+/** The "Refresh forward" message shortcut. Returns the reply for the user. */
+export async function refreshForward(
+  db: any,
+  slack: WebClient,
+  opts: {
+    channelId: string;
+    messageTs: string;
+    userId: string;
+    lockdownUsers: string[];
+  },
+): Promise<string> {
+  const { channelId, messageTs, userId, lockdownUsers } = opts;
+  const pub = await q.getForwardByBotMessage(db, channelId, messageTs);
+  if (!pub) return "❌ This message isn't an indigest forward.";
+
+  const source = await q.getChannel(db, pub.sourceChannelId);
+  const stored = await q.getMessageBySlackTs(
+    db,
+    pub.sourceChannelId,
+    pub.sourceMessageTs,
+  );
+  if (!source || !stored) {
+    return "❌ The original message is no longer in the feed, so there's nothing to refresh from.";
+  }
+
+  const isLockdown = lockdownUsers.includes(userId);
+  const isManager = isLockdown
+    ? false
+    : await isChannelManager(pub.sourceChannelId, userId, slack);
+  if (
+    !canApproveMessage({
+      approvedPosters: source.approvedPosters,
+      clickingUser: userId,
+      messageUser: stored.userId,
+      isManager,
+      isLockdown,
+    })
+  ) {
+    return "❌ You don't have permission to refresh this message.";
+  }
+
+  const refreshed = await refreshStoredMessage(db, slack, stored);
+  if ("error" in refreshed) return `❌ ${refreshed.error}`;
+
+  const delivered = await forwardToSubscribers(
+    refreshed.message,
+    source,
+    db,
+    slack,
+    { channelId, messageTs },
+  );
+  if (!delivered) {
+    return "❌ The feed was refreshed, but this forward couldn't be updated. Check that this channel is still subscribed.";
+  }
+
+  await q.addBotAction(db, {
+    type: "refresh",
+    sourceChannelId: pub.sourceChannelId,
+    sourceMessageTs: pub.sourceMessageTs,
+    botChannelId: channelId,
+    botMessageTs: messageTs,
+    userId,
+    command: "refresh_forward",
+    createdAt: "",
+  });
+  return "🔄 Refreshed this forward from the original message.";
 }
 
 // --- Hono App ---
@@ -3311,6 +3460,27 @@ app.post("/interactions", async (c) => {
         return;
       }
 
+      // must precede the backfill branch, which takes any other callback_id
+      if (cb.type === "message_action" && cb.callback_id === "refresh_forward") {
+        let reply: string;
+        try {
+          reply = await refreshForward(db, slack, {
+            channelId: cb.channel?.id || "",
+            messageTs: cb.message?.ts || "",
+            userId: cb.user?.id || "",
+            lockdownUsers: (env.LOCKDOWN_USERS || "")
+              .split(",")
+              .map((s: string) => s.trim())
+              .filter(Boolean),
+          });
+        } catch (err: any) {
+          console.error("refresh_forward failed:", err.message);
+          reply = `❌ Error refreshing forward: ${err.message}`;
+        }
+        await slackResponse(cb.response_url || "", reply);
+        return;
+      }
+
       // Backfill shortcuts: manually pub a message
       if (cb.type === "message_action") {
         const channelId = cb.channel?.id;
@@ -3780,59 +3950,15 @@ app.post("/interactions", async (c) => {
         }
 
         try {
-          const history = await slack.conversations.history({
-            channel: channelId,
-            latest: messageTs,
-            limit: 1,
-            inclusive: true,
-          });
-          const msg = history.messages?.[0] as any;
-          if (!msg || msg.ts !== messageTs) {
+          const refreshed = await refreshStoredMessage(db, slack, stored);
+          if ("error" in refreshed) {
             await slack.chat.postEphemeral({
               channel: channelId,
               user: clickingUser,
-              text: "❌ Couldn't fetch that message from Slack.",
+              text: `❌ ${refreshed.error}`,
             });
             return;
           }
-
-          const text = resolveSlackMrkdwn(extractMessageText(msg));
-          // Never let a failed read wipe what the feed already has.
-          if (!text.trim() && stored.text.trim()) {
-            await slack.chat.postEphemeral({
-              channel: channelId,
-              user: clickingUser,
-              text: "❌ Slack returned no text for this message, so the stored version was kept.",
-            });
-            return;
-          }
-
-          let userName = msg.user || "";
-          try {
-            const u = await slack.users.info({ user: msg.user });
-            userName = (u.user as any)?.name || userName;
-          } catch { }
-          const storedAuthors = resolveStoredAuthors(
-            msg,
-            msg.user || "",
-            userName,
-          );
-
-          await q.upsertMessage(db, {
-            slackTs: messageTs,
-            channelId,
-            threadTs: stored.threadTs,
-            userId: storedAuthors.userId,
-            userName: storedAuthors.userName,
-            text,
-            formattedText: extractMessageMrkdwn(msg),
-            timestamp: resolveMessageTimestamp(
-              msg,
-              messageTs,
-              stored.timestamp,
-            ),
-            metadata: stored.metadata,
-          });
           await q.addBotAction(db, {
             type: "refresh",
             sourceChannelId: channelId,

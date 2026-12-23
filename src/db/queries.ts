@@ -784,6 +784,29 @@ export async function getBotActionsBySource(
   }));
 }
 
+/** The forward indigest posted as this message, if it is one. */
+export async function getForwardByBotMessage(
+  db: DB,
+  botChannelId: string,
+  botMessageTs: string,
+): Promise<{ sourceChannelId: string; sourceMessageTs: string } | null> {
+  const rows = await db
+    .select({
+      sourceChannelId: schema.botActions.sourceChannelId,
+      sourceMessageTs: schema.botActions.sourceMessageTs,
+    })
+    .from(schema.botActions)
+    .where(
+      and(
+        eq(schema.botActions.type, "pub"),
+        eq(schema.botActions.botChannelId, botChannelId),
+        eq(schema.botActions.botMessageTs, botMessageTs),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 // --- Graph data ---
 
 export async function getGraphData(db: DB): Promise<{
