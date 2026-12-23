@@ -95,6 +95,13 @@ If you want to add an older message to the feed without waiting for the Yep!/No 
 - In Slack, open the message “More actions” menu (\`...\`) and run the indigest **message shortcut** (a “message action”).
 - The bot posts a thread reply: “✅ Message backfilled and added to the feed!”
 
+## Refresh Forward Shortcut
+
+If the original message was edited after it was forwarded, run the **Refresh forward** message shortcut on the forward.
+
+- The forward is redrawn from the original message's current text. Metadata is kept, and other channels' forwards are left as they are.
+- The original poster (if allowed to approve), approved posters and managers of the original channel can use it.
+
 ## Status
 
 - \`/in status\` — Show channel status, feeds, and permissions.`;
